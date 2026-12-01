@@ -1,0 +1,39 @@
+{
+    "sound-section": {
+        "type": "section",
+        "description": "Sound"
+    },
+    "noise-type": {
+        "type": "combobox",
+        "default": "mp3-match",
+        "description": "Noise type",
+        "options": {
+            "Brown / red": "red-noise",
+            "Pink": "pink-noise",
+            "White": "white-noise",
+            "Gaussian white": "gaussian-noise",
+            "Blue": "blue-noise",
+            "Violet": "violet-noise",
+            "Soft rush": "mp3-match"
+        }
+    },
+    "preview": {
+        "type": "button",
+        "description": "Play / stop preview",
+        "callback": "on_applet_clicked"
+    },
+    "playback-section": {
+        "type": "section",
+        "description": "Playback"
+    },
+    "autoplay": {
+        "type": "switch",
+        "default": false,
+        "description": "Play ambient noise at login",
+        "tooltip": "Play the selected noise at the saved volume when the Cinnamon session starts."
+    },
+    "volume": {
+        "type": "generic",
+        "default": 100
+    }
+}

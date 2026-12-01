@@ -1,0 +1,7 @@
+{
+    "uuid": "ambient-noise@ambient-noise",
+    "name": "Ambient Noise",
+    "description": "Play generated ambient noise from the panel. Scroll to adjust the volume.",
+    "icon": "cs-sound",
+    "max-instances": 1
+}
