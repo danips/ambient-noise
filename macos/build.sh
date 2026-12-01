@@ -38,8 +38,8 @@ built="$stage/Ambient Noise.app"
 mkdir -p "$built/Contents/MacOS"
 cp Info.plist "$built/Contents/Info.plist"
 /usr/bin/xcrun --sdk macosx clang -O2 -Wall -Wextra -Wno-unused-parameter -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
-    main.m NoiseGenerator.c -framework AppKit -framework AVFoundation \
-    -framework AudioToolbox -framework ServiceManagement -o "$built/Contents/MacOS/AmbientNoise"
+    main.m NoiseGenerator.c -framework AppKit -framework AudioToolbox \
+    -framework CoreAudio -framework ServiceManagement -o "$built/Contents/MacOS/AmbientNoise"
 /usr/bin/codesign --force --sign - "$built"
 /usr/bin/codesign --verify --strict "$built"
 if [[ -e "$app" ]]; then

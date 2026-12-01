@@ -66,7 +66,8 @@ static float Pink(NoiseChannel *channel)
 
 static float SoftRush(NoiseChannel *channel)
 {
-    double input = 0.142 * Gaussian(channel);
+    // Uniform noise scaled by √3 has unit variance, and the filters make the output close to Gaussian.
+    double input = 0.142 * 1.7320508075688772 * Uniform(channel);
     for (unsigned int i = 0; i < sizeof(SoftRushFilters) / sizeof(SoftRushFilters[0]); ++i) {
         const Biquad *filter = &SoftRushFilters[i];
         NoiseFilterState *state = &channel->softRushFilters[i];
@@ -116,15 +117,36 @@ void NoiseGeneratorInit(NoiseGenerator *generator, NoisePreset preset, uint64_t 
         generator->right.random = UINT64_C(0xb5ad4eceda1ce2a9);
 }
 
-void NoiseGeneratorRender(NoiseGenerator *generator, float *left, float *right, uint32_t frames)
+// Inlining NextSample with a constant preset gives each preset its own loop, without a per-sample switch.
+static inline __attribute__((always_inline)) void RenderFrames(NoisePreset preset, NoiseGenerator *generator,
+                                                               float *left, float *right, uint32_t frames)
 {
     for (uint32_t i = 0; i < frames; ++i) {
-        float gain = 1.0f;
-        if (generator->fadeFramesRemaining) {
-            gain = (float)(FadeFrames - generator->fadeFramesRemaining) / FadeFrames;
-            --generator->fadeFramesRemaining;
-        }
-        left[i] = gain * NextSample(generator->preset, &generator->left);
-        right[i] = gain * NextSample(generator->preset, &generator->right);
+        left[i] = NextSample(preset, &generator->left);
+        right[i] = NextSample(preset, &generator->right);
+    }
+}
+
+void NoiseGeneratorRender(NoiseGenerator *generator, float *left, float *right, uint32_t frames)
+{
+    uint32_t faded = 0;
+    for (; faded < frames && generator->fadeFramesRemaining; ++faded) {
+        float gain = (float)(FadeFrames - generator->fadeFramesRemaining) / FadeFrames;
+        --generator->fadeFramesRemaining;
+        left[faded] = gain * NextSample(generator->preset, &generator->left);
+        right[faded] = gain * NextSample(generator->preset, &generator->right);
+    }
+    left += faded;
+    right += faded;
+    frames -= faded;
+    switch (generator->preset) {
+        case NoiseBrown: RenderFrames(NoiseBrown, generator, left, right, frames); break;
+        case NoisePink: RenderFrames(NoisePink, generator, left, right, frames); break;
+        case NoiseWhite: RenderFrames(NoiseWhite, generator, left, right, frames); break;
+        case NoiseGaussian: RenderFrames(NoiseGaussian, generator, left, right, frames); break;
+        case NoiseBlue: RenderFrames(NoiseBlue, generator, left, right, frames); break;
+        case NoiseViolet: RenderFrames(NoiseViolet, generator, left, right, frames); break;
+        case NoiseSoftRush:
+        case NoisePresetCount: RenderFrames(NoiseSoftRush, generator, left, right, frames); break;
     }
 }

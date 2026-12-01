@@ -1,8 +1,9 @@
 #import <AppKit/AppKit.h>
 #import <AudioToolbox/AudioToolbox.h>
-#import <AVFoundation/AVFoundation.h>
+#import <CoreAudio/CoreAudio.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <dispatch/dispatch.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #include "NoiseGenerator.h"
@@ -10,6 +11,58 @@
 static NSString *const VolumeKey = @"Volume";
 static NSString *const PresetKey = @"Preset";
 static const NSInteger VolumeStep = 5;
+// About 85 ms at 48 kHz. Fewer IO cycles cost less CPU, and the HAL applies the size to this process only.
+static const UInt32 IOBufferFrames = 4096;
+static const AudioObjectPropertyAddress DefaultOutputAddress = {
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+
+typedef struct {
+    NoiseGenerator generator;
+    _Atomic float targetGain;
+    float gain;
+} Playback;
+
+static OSStatus RenderNoise(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *timestamp,
+                            UInt32 bus, UInt32 frames, AudioBufferList *output)
+{
+    if (!frames)
+        return noErr;
+    if (output->mNumberBuffers != 2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData)
+        return kAudio_ParamError;
+    Playback *playback = context;
+    float *left = output->mBuffers[0].mData;
+    float *right = output->mBuffers[1].mData;
+    NoiseGeneratorRender(&playback->generator, left, right, frames);
+
+    // Ramp to the latest volume across the buffer so that volume changes don't step.
+    float gain = playback->gain;
+    float target = atomic_load_explicit(&playback->targetGain, memory_order_relaxed);
+    float step = (target - gain) / frames;
+    for (UInt32 i = 0; i < frames; ++i) {
+        gain += step;
+        left[i] *= gain;
+        right[i] *= gain;
+    }
+    playback->gain = target;
+    return noErr;
+}
+
+static void RequestLargeIOBuffer(AudioUnit unit)
+{
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, &size))
+        return;
+    AudioObjectPropertyAddress address = {
+        kAudioDevicePropertyBufferFrameSizeRange, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioValueRange range;
+    size = sizeof(range);
+    if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &range))
+        return;
+    // Playback still works at the device's default size if this fails.
+    UInt32 frames = (UInt32)MIN((Float64)IOBufferFrames, range.mMaximum);
+    AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, sizeof(frames));
+}
 
 @interface AmbientNoiseApp : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @end
@@ -28,7 +81,9 @@ static const NSInteger VolumeStep = 5;
     NSTimer *_volumeFeedbackTimer;
     CGFloat _scrollRemainder;
 
-    AVAudioEngine *_engine;
+    AudioUnit _output;
+    Playback *_playback;
+    AudioObjectPropertyListenerBlock _defaultOutputListener;
     NoisePreset _preset;
     NSInteger _volume;
 }
@@ -121,7 +176,7 @@ static const NSInteger VolumeStep = 5;
 
 - (void)togglePlayback:(id)sender
 {
-    if (_engine)
+    if (_output)
         [self stopPlayback];
     else
         [self startPlayback];
@@ -135,7 +190,7 @@ static const NSInteger VolumeStep = 5;
 
     _preset = preset;
     [NSUserDefaults.standardUserDefaults setInteger:_preset forKey:PresetKey];
-    if (_engine) {
+    if (_output) {
         [self stopPlayback];
         [self startPlayback];
     } else {
@@ -151,64 +206,108 @@ static const NSInteger VolumeStep = 5;
 
 - (void)startPlayback
 {
-    __block NoiseGenerator generator;
-    uint64_t seed;
-    arc4random_buf(&seed, sizeof(seed));
-    NoiseGeneratorInit(&generator, _preset, seed);
-
-    AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:NoiseSampleRate channels:2];
-    AVAudioSourceNode *source = [[AVAudioSourceNode alloc] initWithFormat:format
-        renderBlock:^OSStatus(BOOL *isSilence, const AudioTimeStamp *timestamp, AVAudioFrameCount frames, AudioBufferList *output) {
-            if (frames && (output->mNumberBuffers != 2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData))
-                return kAudio_ParamError;
-            if (frames)
-                NoiseGeneratorRender(&generator, output->mBuffers[0].mData, output->mBuffers[1].mData, frames);
-            *isSilence = frames == 0;
-            return noErr;
-        }];
-
-    AVAudioEngine *engine = [[AVAudioEngine alloc] init];
-    [engine attachNode:source];
-    [engine connect:source to:engine.mainMixerNode format:format];
-    engine.mainMixerNode.outputVolume = [self linearVolume];
     NSError *error = nil;
-    if (![engine startAndReturnError:&error]) {
+    if (![self startOutput:&error])
         [self showError:@"Ambient Noise could not start playback" error:error];
-        return;
+}
+
+- (BOOL)startOutput:(NSError **)error
+{
+    AudioComponentDescription description = {
+        .componentType = kAudioUnitType_Output,
+        .componentSubType = kAudioUnitSubType_DefaultOutput,
+        .componentManufacturer = kAudioUnitManufacturer_Apple,
+    };
+    AudioComponent component = AudioComponentFindNext(NULL, &description);
+    AudioUnit unit = NULL;
+    Playback *playback = calloc(1, sizeof(*playback));
+    OSStatus status = playback ? kAudio_UnimplementedError : kAudio_MemFullError;
+    if (playback && component)
+        status = AudioComponentInstanceNew(component, &unit);
+    if (!status) {
+        uint64_t seed;
+        arc4random_buf(&seed, sizeof(seed));
+        NoiseGeneratorInit(&playback->generator, _preset, seed);
+        playback->gain = [self linearVolume];
+        atomic_init(&playback->targetGain, playback->gain);
+
+        AudioStreamBasicDescription format = {
+            .mSampleRate = NoiseSampleRate,
+            .mFormatID = kAudioFormatLinearPCM,
+            .mFormatFlags = kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+            .mBytesPerPacket = sizeof(float),
+            .mFramesPerPacket = 1,
+            .mBytesPerFrame = sizeof(float),
+            .mChannelsPerFrame = 2,
+            .mBitsPerChannel = 32,
+        };
+        AURenderCallbackStruct callback = {RenderNoise, playback};
+        // Leave room for the resampler when the device runs below 44.1 kHz.
+        UInt32 maxFrames = 2 * IOBufferFrames;
+        status = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0,
+                                      &format, sizeof(format));
+        if (!status)
+            status = AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
+                                          &callback, sizeof(callback));
+        if (!status)
+            status = AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
+                                          &maxFrames, sizeof(maxFrames));
+        if (!status) {
+            RequestLargeIOBuffer(unit);
+            status = AudioUnitInitialize(unit);
+        }
+        if (!status)
+            status = AudioOutputUnitStart(unit);
     }
-    _engine = engine;
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(audioConfigurationChanged:)
-                                              name:AVAudioEngineConfigurationChangeNotification object:engine];
+    if (status) {
+        if (unit)
+            AudioComponentInstanceDispose(unit);
+        free(playback);
+        *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil];
+        return NO;
+    }
+
+    _output = unit;
+    _playback = playback;
+    __weak AmbientNoiseApp *weakSelf = self;
+    _defaultOutputListener = ^(UInt32 count, const AudioObjectPropertyAddress *addresses) {
+        [weakSelf defaultOutputChanged];
+    };
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutputAddress, dispatch_get_main_queue(),
+                                        _defaultOutputListener);
     [self updateControls];
+    return YES;
 }
 
 - (void)stopPlayback
 {
-    if (!_engine)
+    if (!_output)
         return;
-    [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioEngineConfigurationChangeNotification object:_engine];
-    [_engine stop];
-    _engine = nil;
+    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutputAddress, dispatch_get_main_queue(),
+                                           _defaultOutputListener);
+    _defaultOutputListener = nil;
+    AudioOutputUnitStop(_output);
+    AudioComponentInstanceDispose(_output);
+    _output = NULL;
+    free(_playback);
+    _playback = NULL;
     [self updateControls];
 }
 
-- (void)audioConfigurationChanged:(NSNotification *)notification
+- (void)defaultOutputChanged
 {
-    AVAudioEngine *engine = notification.object;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->_engine != engine || engine.isRunning)
-            return;
-        NSError *error = nil;
-        if (![engine startAndReturnError:&error]) {
-            [self stopPlayback];
-            [self showError:@"Ambient Noise could not resume playback" error:error];
-        }
-    });
+    if (!_output)
+        return;
+    // Start again on the new device so that it also gets the larger IO buffer.
+    [self stopPlayback];
+    NSError *error = nil;
+    if (![self startOutput:&error])
+        [self showError:@"Ambient Noise could not resume playback" error:error];
 }
 
 - (void)updateControls
 {
-    BOOL playing = _engine != nil;
+    BOOL playing = _output != NULL;
     NSStatusBarButton *button = _statusItem.button;
     NSString *action = playing ? @"Stop" : @"Play";
     NSString *symbol = playing ? @"waveform.circle.fill" : @"waveform";
@@ -237,7 +336,8 @@ static const NSInteger VolumeStep = 5;
     if (clamped != _volume) {
         _volume = clamped;
         [NSUserDefaults.standardUserDefaults setInteger:_volume forKey:VolumeKey];
-        _engine.mainMixerNode.outputVolume = [self linearVolume];
+        if (_playback)
+            atomic_store_explicit(&_playback->targetGain, [self linearVolume], memory_order_relaxed);
         [self updateControls];
     }
     if (!showFeedback)

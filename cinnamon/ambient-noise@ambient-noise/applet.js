@@ -13,7 +13,8 @@ const NOISE_GAIN = {
     "gaussian-noise": 0.056,
     "blue-noise": 0.35,
     "violet-noise": 0.20,
-    "mp3-match": 0.142,
+    // Uniform noise scaled by √3 has the level of Gaussian noise at 0.142.
+    "mp3-match": 0.142 * Math.sqrt(3),
 };
 // Soft rush is fitted to a measured stereo noise spectrum at 44.1 kHz.
 const MP3_MATCH_FILTER = [
@@ -166,7 +167,8 @@ class AmbientNoiseApplet extends Applet.IconApplet {
         const noise = this._settings.isReady ? this._settings.getValue("noise-type") : DEFAULT_NOISE;
         const preset = Object.hasOwn(NOISE_GAIN, noise) ? noise : DEFAULT_NOISE;
         const match = preset === "mp3-match";
-        const wave = match ? "gaussian-noise" : preset;
+        // Uniform noise costs less to generate, and the filters make the output close to Gaussian.
+        const wave = match ? "white-noise" : preset;
         // Bring the generated presets close to the same average signal level.
         return [
             "audiotestsrc", "is-live=true", "samplesperbuffer=4096",

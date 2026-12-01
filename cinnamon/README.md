@@ -2,7 +2,7 @@
 
 Click the panel icon to start or stop playback. **Soft rush** is the default. Right-click the applet and select **Configure** to choose a generated preset.
 
-**Soft rush** uses filtered stereo Gaussian noise with most of its energy in the low mids. It generates fresh noise during playback.
+**Soft rush** uses filtered stereo noise with most of its energy in the low mids. It generates fresh noise during playback.
 
 The **Play / stop preview** button lets you hear your selection at the saved volume. Noise type changes apply while you listen after a short pause.
 
