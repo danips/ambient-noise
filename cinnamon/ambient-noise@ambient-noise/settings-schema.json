@@ -22,6 +22,12 @@
         "description": "Play / stop preview",
         "callback": "on_applet_clicked"
     },
+    "allow-amplified-volume": {
+        "type": "switch",
+        "default": false,
+        "description": "Allow volume above 100%",
+        "tooltip": "Let scrolling raise the noise volume to 150%. Turning this off brings the volume back to 100%."
+    },
     "playback-section": {
         "type": "section",
         "description": "Playback"

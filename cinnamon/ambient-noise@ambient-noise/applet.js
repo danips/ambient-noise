@@ -5,6 +5,8 @@ const { Clutter, Cvc, Gio, GLib } = imports.gi;
 
 const PLAYER_ID = "local.ambientnoise.Cinnamon";
 const VOLUME_STEP = 5;
+// With the cubic volume curve, 150% is +10.6 dB.
+const AMPLIFIED_MAX_VOLUME = 150;
 const AUTOPLAY_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000];
 const AUTOPLAY_STARTUP_WINDOW_US = 5 * GLib.USEC_PER_SEC;
 const AUTOPLAY_OUTPUT_TIMEOUT_MS = 15_000;
@@ -43,9 +45,14 @@ class AmbientNoiseApplet extends Applet.IconApplet {
 
         this._settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
         const savedVolume = this._settings.isReady ? this._settings.getValue("volume") : null;
-        this._volume = Number.isFinite(savedVolume) ? Math.min(100, Math.max(0, Math.round(savedVolume))) : 100;
+        this._volume = Number.isFinite(savedVolume) ?
+            Math.min(this._maxVolume(), Math.max(0, Math.round(savedVolume))) : 100;
         if (this._settings.isReady) {
             this._settings.connect("changed::noise-type", () => this._scheduleSoundUpdate());
+            this._settings.connect("changed::allow-amplified-volume", () => {
+                if (this._volume > this._maxVolume())
+                    this._setVolume(this._maxVolume());
+            });
 
             // The settings window can save an older copy of the wheel volume.
             this._settings.connect("changed::volume", () => this._settings.setValue("volume", this._volume));
@@ -110,15 +117,9 @@ class AmbientNoiseApplet extends Applet.IconApplet {
             return Clutter.EVENT_PROPAGATE;
 
         const step = direction === Clutter.ScrollDirection.UP ? VOLUME_STEP : -VOLUME_STEP;
-        const volume = Math.min(100, Math.max(0, this._volume + step));
-        if (volume !== this._volume) {
-            this._volume = volume;
-            this._updateTooltip();
-            if (this._playRequested && this._player && !this._stopping)
-                this._updateStreamVolume();
-            if (this._settings.isReady)
-                this._settings.setValue("volume", volume);
-        }
+        const volume = Math.min(this._maxVolume(), Math.max(0, this._volume + step));
+        if (volume !== this._volume)
+            this._setVolume(volume);
 
         if (global.settings.get_boolean("show-media-keys-osd")) {
             const monitor = Main.layoutManager.findMonitorIndexForActor(this.actor);
@@ -127,6 +128,20 @@ class AmbientNoiseApplet extends Applet.IconApplet {
             this._applet_tooltip.show();
         }
         return Clutter.EVENT_STOP;
+    }
+
+    _maxVolume() {
+        const amplify = this._settings.isReady && this._settings.getValue("allow-amplified-volume") === true;
+        return amplify ? AMPLIFIED_MAX_VOLUME : 100;
+    }
+
+    _setVolume(volume) {
+        this._volume = volume;
+        this._updateTooltip();
+        if (this._playRequested && this._player && !this._stopping)
+            this._updateStreamVolume();
+        if (this._settings.isReady)
+            this._settings.setValue("volume", volume);
     }
 
     _updateStreamVolume() {

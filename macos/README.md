@@ -18,7 +18,8 @@ When updating, choose **Quit Ambient Noise** from the menu first so macOS opens 
 
 - Click the waveform in the menu bar to start or stop playback.
 - Scroll over the waveform to adjust volume in 5% steps. The percentage appears beside the icon.
-- Right-click or Control-click the waveform for the noise presets, volume slider, and **Play preview** or **Stop preview**.
+- Right-click or Control-click the waveform for the noise presets and volume slider.
+- Enable **Allow volume above 100%** to raise the volume limit to 150%. Turning it off brings the volume back to 100%.
 - Enable **Play at login** to open the app and start playback when you sign in. With that option enabled, playback also starts when you open the app manually.
 
 The app remembers your volume and preset. The audio engine runs during playback and uses your default macOS audio output.

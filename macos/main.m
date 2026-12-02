@@ -11,7 +11,10 @@
 
 static NSString *const VolumeKey = @"Volume";
 static NSString *const PresetKey = @"Preset";
+static NSString *const AmplifyKey = @"AllowVolumeAbove100";
 static const NSInteger VolumeStep = 5;
+// With the cubic volume curve, 150% is +10.6 dB. Soft rush clips on about 3 of 88,200 samples per second there.
+static const NSInteger AmplifiedMaxVolume = 150;
 // About 85 ms at 48 kHz. Fewer IO cycles cost less CPU, and the HAL applies the size to this process only.
 static const UInt32 IOBufferFrames = 4096;
 static const AudioObjectPropertyAddress DefaultOutputAddress = {
@@ -106,7 +109,7 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     NSImage *_idleIcon;
     NSImage *_playingIcon;
     NSMenu *_menu;
-    NSMenuItem *_previewItem;
+    NSMenuItem *_amplifyItem;
     NSMenuItem *_loginItem;
     NSArray<NSMenuItem *> *_presetItems;
     NSSlider *_volumeSlider;
@@ -123,13 +126,15 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     uint64_t _outputGeneration;
     NoisePreset _preset;
     NSInteger _volume;
+    BOOL _allowAmplification;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults registerDefaults:@{VolumeKey: @100, PresetKey: @(NoiseSoftRush)}];
-    _volume = MAX(0, MIN(100, [defaults integerForKey:VolumeKey]));
+    [defaults registerDefaults:@{VolumeKey: @100, PresetKey: @(NoiseSoftRush), AmplifyKey: @NO}];
+    _allowAmplification = [defaults boolForKey:AmplifyKey];
+    _volume = MAX(0, MIN([self maxVolume], [defaults integerForKey:VolumeKey]));
     NSInteger savedPreset = [defaults integerForKey:PresetKey];
     _preset = savedPreset >= 0 && savedPreset < NoisePresetCount ? (NoisePreset)savedPreset : NoiseSoftRush;
 
@@ -157,8 +162,6 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     _menu.autoenablesItems = NO;
     _menu.delegate = self;
 
-    _previewItem = [_menu addItemWithTitle:@"Play preview" action:@selector(togglePlayback:) keyEquivalent:@""];
-    _previewItem.target = self;
     NSMenuItem *presets = [_menu addItemWithTitle:@"Noise type" action:NULL keyEquivalent:@""];
     presets.submenu = [[NSMenu alloc] initWithTitle:@"Noise type"];
     presets.submenu.autoenablesItems = NO;
@@ -175,7 +178,7 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
 
     NSMenuItem *level = [_menu addItemWithTitle:@"Volume" action:NULL keyEquivalent:@""];
     NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 36)];
-    _volumeSlider = [NSSlider sliderWithValue:_volume minValue:0 maxValue:100
+    _volumeSlider = [NSSlider sliderWithValue:_volume minValue:0 maxValue:[self maxVolume]
                                       target:self action:@selector(sliderChanged:)];
     _volumeSlider.continuous = YES;
     _volumeSlider.frame = NSMakeRect(14, 8, 159, 20);
@@ -187,6 +190,9 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     [row addSubview:_volumeSlider];
     [row addSubview:_volumeLabel];
     level.view = row;
+    _amplifyItem = [_menu addItemWithTitle:@"Allow volume above 100%" action:@selector(toggleAmplification:)
+                             keyEquivalent:@""];
+    _amplifyItem.target = self;
 
     [_menu addItem:NSMenuItem.separatorItem];
     _loginItem = [_menu addItemWithTitle:@"Play at login" action:@selector(toggleLogin:) keyEquivalent:@""];
@@ -361,10 +367,11 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     button.image = playing ? _playingIcon : _idleIcon;
     button.toolTip = [NSString stringWithFormat:@"%@ (%ld%%)\nSecondary click for options", description, (long)_volume];
     [button setAccessibilityHelp:button.toolTip];
-    _previewItem.title = playing ? @"Stop preview" : @"Play preview";
     for (NSMenuItem *item in _presetItems)
         item.state = item.tag == _preset ? NSControlStateValueOn : NSControlStateValueOff;
 
+    _amplifyItem.state = _allowAmplification ? NSControlStateValueOn : NSControlStateValueOff;
+    _volumeSlider.maxValue = [self maxVolume];
     _volumeSlider.integerValue = _volume;
     _volumeLabel.stringValue = [NSString stringWithFormat:@"%ld%%", (long)_volume];
 }
@@ -374,9 +381,23 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     [self setVolume:slider.integerValue showFeedback:NO];
 }
 
+- (NSInteger)maxVolume
+{
+    return _allowAmplification ? AmplifiedMaxVolume : 100;
+}
+
+- (void)toggleAmplification:(id)sender
+{
+    _allowAmplification = !_allowAmplification;
+    [NSUserDefaults.standardUserDefaults setBool:_allowAmplification forKey:AmplifyKey];
+    if (_volume > [self maxVolume])
+        [self setVolume:[self maxVolume] showFeedback:NO];
+    [self updateControls];
+}
+
 - (void)setVolume:(NSInteger)volume showFeedback:(BOOL)showFeedback
 {
-    NSInteger clamped = MAX(0, MIN(100, volume));
+    NSInteger clamped = MAX(0, MIN([self maxVolume], volume));
     if (clamped != _volume) {
         _volume = clamped;
         [NSUserDefaults.standardUserDefaults setInteger:_volume forKey:VolumeKey];

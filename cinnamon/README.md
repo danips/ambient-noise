@@ -7,6 +7,7 @@ Click the panel icon to start or stop playback. **Soft rush** is the default. Ri
 The **Play / stop preview** button lets you hear your selection at the saved volume. Noise type changes apply while you listen after a short pause.
 
 Scroll up or down over the icon to change the noise volume in 5% steps. Cinnamon shows the percentage as you scroll, and the applet remembers it for future playback, including after logout.
+To go above 100%, select **Configure** and enable **Allow volume above 100%**. The volume can then reach 150%, and turning the option off brings it back to 100%.
 
 To start playback at your saved volume when you log in, right-click the applet, select **Configure**, and enable **Play ambient noise at login**. The setting is off by default.
 
