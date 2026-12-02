@@ -12,6 +12,8 @@ Install Apple’s Command Line Tools if needed with `xcode-select --install`. Op
 
 This builds for your Mac’s architecture and opens **Ambient Noise.app** from `~/Applications`. For a build in the current folder, run `./build.sh` and open `build/Ambient Noise.app`.
 
+When updating, choose **Quit Ambient Noise** from the menu first so macOS opens the new build.
+
 ## Controls
 
 - Click the waveform in the menu bar to start or stop playback.

@@ -5,6 +5,7 @@
 #import <dispatch/dispatch.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "NoiseGenerator.h"
 
@@ -27,16 +28,37 @@ static OSStatus RenderNoise(void *context, AudioUnitRenderActionFlags *flags, co
 {
     if (!frames)
         return noErr;
-    if (output->mNumberBuffers != 2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData)
+    size_t bytes = (size_t)frames * sizeof(float);
+    if (!output || output->mNumberBuffers != 2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData ||
+        output->mBuffers[0].mDataByteSize < bytes || output->mBuffers[1].mDataByteSize < bytes)
         return kAudio_ParamError;
     Playback *playback = context;
     float *left = output->mBuffers[0].mData;
     float *right = output->mBuffers[1].mData;
-    NoiseGeneratorRender(&playback->generator, left, right, frames);
-
-    // Ramp to the latest volume across the buffer so that volume changes don't step.
     float gain = playback->gain;
     float target = atomic_load_explicit(&playback->targetGain, memory_order_relaxed);
+    if (gain == 0 && target == 0) {
+        memset(left, 0, bytes);
+        memset(right, 0, bytes);
+        if (flags)
+            *flags |= kAudioUnitRenderAction_OutputIsSilence;
+        return noErr;
+    }
+
+    NoiseGeneratorRender(&playback->generator, left, right, frames);
+    if (flags)
+        *flags &= ~kAudioUnitRenderAction_OutputIsSilence;
+    if (gain == target) {
+        if (gain != 1) {
+            for (UInt32 i = 0; i < frames; ++i) {
+                left[i] *= gain;
+                right[i] *= gain;
+            }
+        }
+        return noErr;
+    }
+
+    // Ramp to the latest volume across the buffer so that volume changes don't step.
     float step = (target - gain) / frames;
     for (UInt32 i = 0; i < frames; ++i) {
         gain += step;
@@ -60,7 +82,7 @@ static void RequestLargeIOBuffer(AudioUnit unit)
     if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &range))
         return;
     // Playback still works at the device's default size if this fails.
-    UInt32 frames = (UInt32)MIN((Float64)IOBufferFrames, range.mMaximum);
+    UInt32 frames = (UInt32)MAX(range.mMinimum, MIN((Float64)IOBufferFrames, range.mMaximum));
     AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, sizeof(frames));
 }
 
@@ -98,6 +120,7 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
     AudioUnit _output;
     Playback *_playback;
     AudioObjectPropertyListenerBlock _defaultOutputListener;
+    uint64_t _outputGeneration;
     NoisePreset _preset;
     NSInteger _volume;
 }
@@ -265,10 +288,10 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
         if (!status)
             status = AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
                                           &callback, sizeof(callback));
-        if (!status)
-            status = AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
-                                          &maxFrames, sizeof(maxFrames));
         if (!status) {
+            // Buffer tuning is optional for an output unit.
+            AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
+                                 &maxFrames, sizeof(maxFrames));
             RequestLargeIOBuffer(unit);
             status = AudioUnitInitialize(unit);
         }
@@ -285,12 +308,17 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
 
     _output = unit;
     _playback = playback;
+    uint64_t generation = ++_outputGeneration;
     __weak AmbientNoiseApp *weakSelf = self;
-    _defaultOutputListener = ^(UInt32 count, const AudioObjectPropertyAddress *addresses) {
-        [weakSelf defaultOutputChanged];
+    AudioObjectPropertyListenerBlock listener = ^(UInt32 count, const AudioObjectPropertyAddress *addresses) {
+        AmbientNoiseApp *app = weakSelf;
+        // A notification from the previous output may still be queued.
+        if (app && app->_outputGeneration == generation)
+            [app defaultOutputChanged];
     };
-    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutputAddress, dispatch_get_main_queue(),
-                                        _defaultOutputListener);
+    if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutputAddress,
+                                            dispatch_get_main_queue(), listener) == noErr)
+        _defaultOutputListener = listener;
     [self updateControls];
     return YES;
 }
@@ -299,9 +327,12 @@ static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *
 {
     if (!_output)
         return;
-    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutputAddress, dispatch_get_main_queue(),
-                                           _defaultOutputListener);
-    _defaultOutputListener = nil;
+    ++_outputGeneration;
+    if (_defaultOutputListener) {
+        AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &DefaultOutputAddress,
+                                               dispatch_get_main_queue(), _defaultOutputListener);
+        _defaultOutputListener = nil;
+    }
     AudioOutputUnitStop(_output);
     AudioComponentInstanceDispose(_output);
     _output = NULL;
