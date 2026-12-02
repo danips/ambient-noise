@@ -5,6 +5,10 @@ const { Clutter, Cvc, Gio, GLib } = imports.gi;
 
 const PLAYER_ID = "local.ambientnoise.Cinnamon";
 const VOLUME_STEP = 5;
+const AUTOPLAY_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 8000];
+const AUTOPLAY_STARTUP_WINDOW_US = 5 * GLib.USEC_PER_SEC;
+const AUTOPLAY_OUTPUT_TIMEOUT_MS = 15_000;
+const AUTOPLAY_OUTPUT_SETTLE_MS = 500;
 const DEFAULT_NOISE = "mp3-match";
 const NOISE_GAIN = {
     "red-noise": 0.20,
@@ -33,6 +37,8 @@ class AmbientNoiseApplet extends Applet.IconApplet {
         this._stopping = false;
         this._mixer = null;
         this._soundUpdateId = 0;
+        this._autoplayRetryId = 0;
+        this._autoplayOutputWait = null;
 
         this._settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
         const savedVolume = this._settings.isReady ? this._settings.getValue("volume") : null;
@@ -52,7 +58,7 @@ class AmbientNoiseApplet extends Applet.IconApplet {
         // The panel also calls this hook when applets are added or moved later.
         if (!Main.AppletManager.appletsLoaded && this._settings.isReady &&
             this._settings.getValue("autoplay") === true)
-            this._requestPlayback();
+            this._requestPlayback(true);
     }
 
     on_applet_clicked() {
@@ -70,10 +76,15 @@ class AmbientNoiseApplet extends Applet.IconApplet {
         this._settings.finalize();
     }
 
-    _requestPlayback() {
+    _requestPlayback(autoplay = false) {
         this._playRequested = true;
         this._updateAppearance();
-        if (!this._player)
+        if (this._player || this._autoplayRetryId || this._autoplayOutputWait)
+            return;
+
+        if (autoplay)
+            this._waitForAutoplayOutput(0);
+        else
             this._startPlayback();
     }
 
@@ -84,6 +95,10 @@ class AmbientNoiseApplet extends Applet.IconApplet {
     }
 
     _updateTooltip() {
+        if (this._autoplayOutputWait || this._autoplayRetryId) {
+            this.set_applet_tooltip("Waiting for audio output. Click to cancel.");
+            return;
+        }
         const action = this._playRequested ? "stop" : "play";
         this.set_applet_tooltip(`Click to ${action} ambient noise (${this._volume}%)`);
     }
@@ -144,8 +159,70 @@ class AmbientNoiseApplet extends Applet.IconApplet {
         this._mixer = null;
     }
 
+    _waitForAutoplayOutput(attempt) {
+        const mixer = new Cvc.MixerControl({ name: "Ambient Noise Startup" });
+        const wait = { mixer, signals: [], timeoutId: 0, settleId: 0 };
+        this._autoplayOutputWait = wait;
+        this._updateTooltip();
+
+        const readySink = () => {
+            if (mixer.get_state() !== Cvc.MixerControlState.READY)
+                return null;
+            const sink = mixer.get_default_sink();
+            const name = sink?.get_name();
+            return name && name !== "auto_null" ? sink : null;
+        };
+        const checkOutput = () => {
+            if (wait.settleId) {
+                GLib.source_remove(wait.settleId);
+                wait.settleId = 0;
+            }
+            const sink = readySink();
+            if (!sink)
+                return;
+
+            // Login can briefly expose a default output before its profile settles.
+            const sinkId = sink.get_id();
+            wait.settleId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, AUTOPLAY_OUTPUT_SETTLE_MS, () => {
+                wait.settleId = 0;
+                if (readySink()?.get_id() === sinkId) {
+                    this._clearAutoplayOutputWait();
+                    this._updateTooltip();
+                    this._startPlayback(attempt);
+                } else {
+                    checkOutput();
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        };
+        for (const signal of ["state-changed", "default-sink-changed", "active-output-update"])
+            wait.signals.push(mixer.connect(signal, checkOutput));
+        wait.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, AUTOPLAY_OUTPUT_TIMEOUT_MS, () => {
+            wait.timeoutId = 0;
+            this._clearAutoplayOutputWait();
+            this._playbackFailed("Timed out waiting for a default audio output.");
+            return GLib.SOURCE_REMOVE;
+        });
+        mixer.open();
+    }
+
+    _clearAutoplayOutputWait() {
+        const wait = this._autoplayOutputWait;
+        if (!wait)
+            return;
+
+        this._autoplayOutputWait = null;
+        for (const id of [wait.timeoutId, wait.settleId]) {
+            if (id)
+                GLib.source_remove(id);
+        }
+        for (const id of wait.signals)
+            wait.mixer.disconnect(id);
+        wait.mixer.close();
+    }
+
     _scheduleSoundUpdate() {
-        if (!this._playRequested || this._stopping)
+        if (!this._player || !this._playRequested || this._stopping)
             return;
 
         this._cancelSoundUpdate();
@@ -178,7 +255,7 @@ class AmbientNoiseApplet extends Applet.IconApplet {
         ];
     }
 
-    _startPlayback() {
+    _startPlayback(autoplayAttempt = null) {
         this._cancelSoundUpdate();
         // PulseAudio percentages use a cubic scale, while pulsesink takes linear gain.
         const linearVolume = (this._volume / 100) ** 3;
@@ -190,6 +267,7 @@ class AmbientNoiseApplet extends Applet.IconApplet {
             `stream-properties=props,application.id=(string)${PLAYER_ID}`,
             `volume=${linearVolume}`,
         ];
+        const startedAt = GLib.get_monotonic_time();
         try {
             this._player = Gio.Subprocess.new(command,
                 Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
@@ -216,17 +294,33 @@ class AmbientNoiseApplet extends Applet.IconApplet {
             if (!this._playRequested)
                 return;
 
-            // Restart with the latest settings after stopping the old player.
-            if (wasStopping)
+            if (wasStopping) {
                 this._startPlayback();
-            else
+            } else if (autoplayAttempt !== null && autoplayAttempt < AUTOPLAY_RETRY_DELAYS_MS.length &&
+                GLib.get_monotonic_time() - startedAt < AUTOPLAY_STARTUP_WINDOW_US) {
+                // A reported output can still reject the first stream during login.
+                this._autoplayRetryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+                    AUTOPLAY_RETRY_DELAYS_MS[autoplayAttempt], () => {
+                        this._autoplayRetryId = 0;
+                        if (this._playRequested && !this._player)
+                            this._waitForAutoplayOutput(autoplayAttempt + 1);
+                        return GLib.SOURCE_REMOVE;
+                    });
+                this._updateTooltip();
+            } else {
                 this._playbackFailed(stderr.trim() || "GStreamer exited unexpectedly.");
+            }
         });
     }
 
     _stopPlayback() {
         this._playRequested = false;
         this._cancelSoundUpdate();
+        this._clearAutoplayOutputWait();
+        if (this._autoplayRetryId) {
+            GLib.source_remove(this._autoplayRetryId);
+            this._autoplayRetryId = 0;
+        }
         this._stopPlayer();
     }
 

@@ -10,6 +10,8 @@ Scroll up or down over the icon to change the noise volume in 5% steps. Cinnamon
 
 To start playback at your saved volume when you log in, right-click the applet, select **Configure**, and enable **Play ambient noise at login**. The setting is off by default.
 
+At login, Ambient Noise waits for Cinnamon to report a stable default audio output before starting playback. If the first stream fails to connect, the applet checks the output again before retrying.
+
 The applet runs inside Cinnamon and launches one audio-only GStreamer process during playback. It uses the desktop’s default audio output via PulseAudio or PipeWire’s PulseAudio compatibility service.
 
 ## Install
