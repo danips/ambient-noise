@@ -23,8 +23,9 @@ From this directory, copy the applet into Cinnamon’s user applets folder.
 ```bash
 applet=ambient-noise@ambient-noise
 destination="${XDG_DATA_HOME:-$HOME/.local/share}/cinnamon/applets/$applet"
-install -d "$destination"
+install -d "$destination/icons"
 install -m 644 "$applet/applet.js" "$applet/metadata.json" "$applet/settings-schema.json" "$destination/"
+install -m 644 "$applet/icons/"*.svg "$destination/icons/"
 ```
 
 Open Cinnamon’s **Applets** settings, select **Ambient Noise**, and click **+** to add it to the panel.

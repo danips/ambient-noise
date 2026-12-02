@@ -20,3 +20,15 @@ This builds for your Mac’s architecture and opens **Ambient Noise.app** from `
 - Enable **Play at login** to open the app and start playback when you sign in. With that option enabled, playback also starts when you open the app manually.
 
 The app remembers your volume and preset. The audio engine runs during playback and uses your default macOS audio output.
+
+## Menu-bar artwork
+
+The PDFs in `Resources/` are vector exports of the [Cinnamon waveform SVGs](../cinnamon/ambient-noise@ambient-noise/icons). To refresh the PDFs after editing the SVGs, run this from the `macos` folder with `rsvg-convert` installed.
+
+```bash
+for svg in ../cinnamon/ambient-noise@ambient-noise/icons/waveform*-symbolic.svg; do
+    name=$(basename "$svg" .svg)
+    sed 's/#2e3436/#000000/g' "$svg" |
+        rsvg-convert --format=pdf --dpi-x=72 --dpi-y=72 --output="Resources/$name.pdf"
+done
+```

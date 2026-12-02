@@ -65,7 +65,7 @@ function makeSession() {
         ui: {
             applet: { IconApplet: class {
                 constructor() { this.actor = { connect() {} }; }
-                set_applet_icon_symbolic_name() {}
+                set_applet_icon_symbolic_path(icon) { this.iconPath = icon; }
                 set_applet_tooltip() {}
             } },
             main: { AppletManager: { appletsLoaded: false } },
@@ -78,7 +78,8 @@ function makeSession() {
         },
     };
     const context = vm.createContext({ imports, global: { logError: message => errors.push(message) } });
-    const applet = vm.runInContext(`${source}\nmain({ uuid: "ambient-noise@ambient-noise" }, 0, 0, 0)`, context);
+    const appletPath = path.resolve(__dirname, "../ambient-noise@ambient-noise");
+    const applet = vm.runInContext(`${source}\nmain({ uuid: "ambient-noise@ambient-noise", path: ${JSON.stringify(appletPath)} }, 0, 0, 0)`, context);
     function advance(ms) {
         const end = time + ms * 1000;
         for (;;) {
@@ -205,8 +206,13 @@ for (const action of ["on_applet_clicked", "on_applet_removed_from_panel"]) {
 
 test("a failed manual start reports the error immediately", () => {
     const session = makeSession();
+    assert.equal(path.basename(session.applet.iconPath), "waveform-symbolic.svg");
+    assert(fs.existsSync(session.applet.iconPath));
     session.applet.on_applet_clicked();
+    assert.equal(path.basename(session.applet.iconPath), "waveform-active-symbolic.svg");
+    assert(fs.existsSync(session.applet.iconPath));
     session.failAfter();
+    assert.equal(path.basename(session.applet.iconPath), "waveform-symbolic.svg");
     assert.equal(session.players.length, 1);
     assert.equal(session.mixers.length, 0);
     assert.equal(session.timers.size, 0);

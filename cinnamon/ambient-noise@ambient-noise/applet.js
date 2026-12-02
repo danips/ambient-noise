@@ -32,6 +32,7 @@ const MP3_MATCH_FILTER = [
 class AmbientNoiseApplet extends Applet.IconApplet {
     constructor(metadata, orientation, panelHeight, instanceId) {
         super(orientation, panelHeight, instanceId);
+        this._iconDir = `${metadata.path}/icons`;
         this._player = null;
         this._playRequested = false;
         this._stopping = false;
@@ -89,8 +90,8 @@ class AmbientNoiseApplet extends Applet.IconApplet {
     }
 
     _updateAppearance() {
-        const icon = this._playRequested ? "xsi-media-playback-stop" : "xsi-media-playback-start";
-        this.set_applet_icon_symbolic_name(icon);
+        const icon = this._playRequested ? "waveform-active-symbolic.svg" : "waveform-symbolic.svg";
+        this.set_applet_icon_symbolic_path(`${this._iconDir}/${icon}`);
         this._updateTooltip();
     }
 

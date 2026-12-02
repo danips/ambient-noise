@@ -35,8 +35,9 @@ cleanup() {
 trap cleanup EXIT
 
 built="$stage/Ambient Noise.app"
-mkdir -p "$built/Contents/MacOS"
+mkdir -p "$built/Contents/MacOS" "$built/Contents/Resources"
 cp Info.plist "$built/Contents/Info.plist"
+cp Resources/waveform-symbolic.pdf Resources/waveform-active-symbolic.pdf "$built/Contents/Resources/"
 /usr/bin/xcrun --sdk macosx clang -O2 -Wall -Wextra -Wno-unused-parameter -fobjc-arc -fblocks -mmacosx-version-min=13.0 \
     main.m NoiseGenerator.c -framework AppKit -framework AudioToolbox \
     -framework CoreAudio -framework ServiceManagement -o "$built/Contents/MacOS/AmbientNoise"

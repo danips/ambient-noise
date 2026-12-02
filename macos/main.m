@@ -67,8 +67,22 @@ static void RequestLargeIOBuffer(AudioUnit unit)
 @interface AmbientNoiseApp : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @end
 
+static NSImage *LoadStatusIcon(NSString *name, NSString *description, NSString *fallbackSymbol)
+{
+    NSURL *url = [NSBundle.mainBundle URLForResource:name withExtension:@"pdf"];
+    NSImage *image = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+    if (!image)
+        image = [NSImage imageWithSystemSymbolName:fallbackSymbol accessibilityDescription:description];
+    image.size = NSMakeSize(18, 18);
+    image.template = YES;
+    image.accessibilityDescription = description;
+    return image;
+}
+
 @implementation AmbientNoiseApp {
     NSStatusItem *_statusItem;
+    NSImage *_idleIcon;
+    NSImage *_playingIcon;
     NSMenu *_menu;
     NSMenuItem *_previewItem;
     NSMenuItem *_loginItem;
@@ -96,6 +110,8 @@ static void RequestLargeIOBuffer(AudioUnit unit)
     NSInteger savedPreset = [defaults integerForKey:PresetKey];
     _preset = savedPreset >= 0 && savedPreset < NoisePresetCount ? (NoisePreset)savedPreset : NoiseSoftRush;
 
+    _idleIcon = LoadStatusIcon(@"waveform-symbolic", @"Play ambient noise", @"waveform");
+    _playingIcon = LoadStatusIcon(@"waveform-active-symbolic", @"Stop ambient noise", @"waveform.circle.fill");
     _statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = _statusItem.button;
     button.target = self;
@@ -310,11 +326,8 @@ static void RequestLargeIOBuffer(AudioUnit unit)
     BOOL playing = _output != NULL;
     NSStatusBarButton *button = _statusItem.button;
     NSString *action = playing ? @"Stop" : @"Play";
-    NSString *symbol = playing ? @"waveform.circle.fill" : @"waveform";
     NSString *description = [action stringByAppendingString:@" ambient noise"];
-    NSImage *icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:description];
-    icon.template = YES;
-    button.image = icon;
+    button.image = playing ? _playingIcon : _idleIcon;
     button.toolTip = [NSString stringWithFormat:@"%@ (%ld%%)\nSecondary click for options", description, (long)_volume];
     [button setAccessibilityHelp:button.toolTip];
     _previewItem.title = playing ? @"Stop preview" : @"Play preview";
